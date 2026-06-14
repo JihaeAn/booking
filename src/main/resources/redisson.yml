@@ -1,0 +1,7 @@
+singleServerConfig:
+  address: "redis://${SPRING_DATA_REDIS_HOST:localhost}:${SPRING_DATA_REDIS_PORT:6379}"
+  connectionMinimumIdleSize: 20  # 커넥션 풀 최소 유지
+  connectionPoolSize: 100        # 커넥션 풀 최대 (TPS × 평균 Redis 작업 시간(초))
+  timeout: 2000                  # 연결 타임아웃
+  retryAttempts: 3               # 재시도 횟수
+  retryInterval: 500             # 재시도 간격
