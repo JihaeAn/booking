@@ -3,10 +3,10 @@
 00시 오픈 순간 특정 상품에 트래픽이 폭발하는 **선착순 예약**을, **초과판매 0**을 보장하면서 처리하는 백엔드 시스템.
 
 핵심은 두 가지다.
-1. **정확성** — 재고 10개에 수천 요청이 와도 정확히 10건만 성공 (oversell 0).
+1. **정확성** — 재고 10개에 수천 요청이 와도 정확히 10건만 성공
 2. **확장성** — 오픈 순간의 쓰기 폭발을 DB가 직접 맞지 않게 한다.
 
-> 설계 과정의 기술적 판단·트레이드오프·선택 근거는 **[DECISIONS.md](./DECISIONS.md)** 에 별도 정리.
+> 설계 과정의 기술적 판단·트레이드오프·선택 근거는 **[DECISIONS.md](./DECISIONS.md)** 에 별도 정리
 
 ---
 
@@ -18,8 +18,15 @@
 | Persistence | Spring Data JPA, QueryDSL, MySQL 8.0 |
 | Cache / Concurrency | Redis 7.2, Redisson (Lua 실행 · 재고 카운터) |
 | Build | Gradle |
-| Test | JUnit 5, Testcontainers |
+| Test | JUnit 5 |
 | Infra | Docker Compose |
+
+---
+
+## ERD
+![booking_erd.png](src/main/resources/images/erd/booking_erd.png)
+스키마와 초기 데이터는 [`init/schema.sql`](./init/schema.sql) 참고 <br>
+JPA는 `ddl-auto: validate`로 **검증만** 하고 테이블 생성은 schema.sql이 담당한다.
 
 ---
 
@@ -48,7 +55,9 @@
       오픈 임박 상품(open_at <= now + 리드타임)의 재고를 setIfAbsent 로 Redis에 미리 시드
 ```
 
-**흐름 요약**: 재고 선점(Redis Lua, fast-reject) → 복합결제 검증 → 외부결제 승인(트랜잭션 밖) → **포인트 차감 + Booking/Payment INSERT를 단일 트랜잭션**으로 확정. 실패 시 외부결제 환불 + 재고 선점을 보상한다(포인트는 롤백으로 자동 복구). 비동기 큐를 두지 않은 이유는 [DECISIONS §3](./DECISIONS.md) 참고.
+**흐름 요약**: 재고 선점 → 복합결제 검증 → 외부결제 승인(트랜잭션 밖) → **포인트 차감 + Booking/Payment INSERT를 단일 트랜잭션**으로 확정<br> 
+실패 시 외부결제 환불 + 재고 선점을 보상한다. (포인트는 롤백으로 자동 복구)<br>
+(비동기 큐를 두지 않은 이유는 [DECISIONS 3번](./DECISIONS.md) 참고)
 
 ---
 
@@ -87,7 +96,7 @@ docker compose up -d mysql redis
 ### 주문서 진입 (Checkout)
 
 ```
-GET /api/checkout/{productId}?userId={id}
+GET /api/checkout/{productId}?userId={userId}
 ```
 
 상품 정보 + 사용자 가용 포인트 + 현재 잔여 재고를 조회한다(조회 전용, 재고를 차감하지 않는다).
@@ -135,7 +144,7 @@ Content-Type: application/json
 
 ```json
 {
-  "idempotencyKey": "abc-123",
+  "idempotencyKey": "jihae-777",
   "status": "CONFIRMED",
   "totalAmount": 99000
 }
@@ -145,7 +154,7 @@ Content-Type: application/json
 
 ```bash
 curl -X POST http://localhost:8080/api/bookings \
-  -H "Idempotency-Key: req-0001" \
+  -H "Idempotency-Key: jihae-777" \
   -H "Content-Type: application/json" \
   -d '{
         "userId": 1,
@@ -161,39 +170,20 @@ curl -X POST http://localhost:8080/api/bookings \
 
 `{ "code": ..., "message": ... }` 형태. 주요 코드:
 
-| HTTP | code | 상황 |
-|---|---|---|
-| 409 | `SOLD_OUT` | 재고 소진 |
-| 409 | `ALREADY_BOOKED` | 이미 예약한 상품 (1인 1예약) |
+| HTTP | code | 상황                       |
+|---|---|--------------------------|
+| 409 | `SOLD_OUT` | 재고 소진                    |
+| 409 | `ALREADY_BOOKED` | 이미 예약한 상품 (1인 1예약)       |
 | 409 | `PROCESSING` | 동일 멱등성 키 요청이 처리 중 (확정 전) |
-| 400 | `INSUFFICIENT_POINT` | 포인트 잔액 부족 |
-| 400 | `INVALID_PAYMENT_AMOUNT` | 결제 합계 ≠ 상품 가격 |
-| 400 | `INVALID_PAYMENT_COMBINATION` | 주결제(카드/Y페이) 혼용 등 잘못된 조합 |
-| 400 | `PRODUCT_NOT_OPEN` | 미오픈/마감 상품 |
-| 404 | `PRODUCT_NOT_FOUND` / `USER_NOT_FOUND` | 대상 없음 |
-| 502 | `PAYMENT_FAILED` | 외부 결제 실패 |
-| 503 | `SERVICE_UNAVAILABLE` | Redis 장애 등 — fail-closed 거절 |
+| 400 | `INSUFFICIENT_POINT` | 포인트 잔액 부족                |
+| 400 | `INVALID_PAYMENT_AMOUNT` | 결제 합계 ≠ 상품 가격            |
+| 400 | `INVALID_PAYMENT_COMBINATION` | 주 결제(카드/Y페이) 혼용 등 잘못된 조합 |
+| 400 | `PRODUCT_NOT_OPEN` | 미오픈/마감 상품                |
+| 404 | `PRODUCT_NOT_FOUND` / `USER_NOT_FOUND` | 대상 없음                    |
+| 502 | `PAYMENT_FAILED` | 외부 결제 실패                 |
+| 503 | `SERVICE_UNAVAILABLE` | Redis 장애 등               |
 
 > 멱등성: 동일 `Idempotency-Key` 재요청 시 이미 확정된 예약이 있으면 **그 결과를 그대로 재현**(중복 예약·이중 결제 없음), 확정 전이면 `PROCESSING`(409).
-
----
-
-## 도메인 모델
-
-```
-accommodations 1──N room_types 1──N products
-users 1──N bookings N──1 products
-bookings 1──N payments        (복합결제)
-```
-
-| 테이블 | 핵심 컬럼 / 제약 |
-|---|---|
-| `products` | `total_stock`, `open_at`, `close_at` (오픈 이벤트 단위) |
-| `users` | `point_balance` (포인트 = DB source-of-truth) |
-| `bookings` | `uk_idempotency_key` (멱등성), `status` |
-| `payments` | `payment_type`(POINT/Y_PAY/PG), `pg_transaction_id` |
-
-스키마와 초기 데이터는 [`init/schema.sql`](./init/schema.sql) 참고. JPA는 `ddl-auto: validate`로 **검증만** 하고 테이블 생성은 schema.sql이 담당한다.
 
 ---
 
@@ -204,9 +194,8 @@ bookings 1──N payments        (복합결제)
 | **Redis Lua (`reserve.lua`)** | 재고 차감·멱등성·1인1예약을 원자적으로 처리. 분산락 불필요 |
 | **DB 비관적 락 (`SELECT ... FOR UPDATE`)** | 포인트 동기 차감 직렬화 |
 | **단일 `@Transactional` (`confirm`)** | 포인트 차감 + Booking/Payment INSERT 원자 커밋 → "돈 빠졌는데 예약 없음" 차단 |
-| **`uk_idempotency_key`** | 동시 중복 요청의 중복 INSERT를 막는 최종 방어선 |
+| **`idempotency_key`** | 동시 중복 요청의 중복 INSERT를 막는 최종 방어선 |
 
-자세한 근거와 버린 대안은 [DECISIONS.md](./DECISIONS.md).
 
 ---
 
@@ -220,15 +209,10 @@ bookings 1──N payments        (복합결제)
 ./gradlew test --tests "com.example.booking.payments.gateway.RetryableGatewayExecutorTest"
 ```
 
-검증 항목:
-- 재고 10 + 서로 다른 유저 100명 동시 요청 → **정확히 10건 성공, 잔여 재고 0** (oversell 0)
-- 같은 유저 동시 다발 요청 → **1건만 성공** (1인 1예약)
-- 동일 멱등성 키 재요청 → 중복 선점 거부 (`DUPLICATE_REQUEST`)
-- 외부결제 일시 실패 → 자동 재시도 후 성공 / 영구 실패(한도초과) → 재시도 없이 즉시 실패
+
 
 > `BookingApplicationTests.contextLoads`는 `@SpringBootTest`라 MySQL/Redis 인프라가 떠 있어야 통과한다.
 
-E2E(앱 기동 후 curl)로 추가 확인한 항목: 복합결제(POINT+PG) 정상 확정, 멱등 재요청 시 동일 응답·중복 INSERT/이중 차감 없음, 결제 조합·금액·포인트 검증 실패 시 **재고 자동 복구(보상)**.
 
 ---
 
@@ -237,7 +221,7 @@ E2E(앱 기동 후 curl)로 추가 확인한 항목: 복합결제(POINT+PG) 정�
 ```
 src/main/java/com/example/booking/
 ├─ bookings/
-│  ├─ controller/   BookingController                       # POST /api/bookings
+│  ├─ controller/   BookingController                        # POST /api/bookings
 │  ├─ checkout/     CheckoutController/Service/Response      # GET /api/checkout
 │  ├─ service/      BookingService(오케스트레이션) · BookingCommandService(@Transactional 확정)
 │  ├─ reservation/  ReservationService(Lua 실행) · StockStore · RedisKeys · ReservationResult
@@ -254,11 +238,4 @@ src/main/resources/
 init/schema.sql     # DDL + 초기 데이터
 ```
 
----
 
-## 알려진 한계 (운영 전 보완 필요)
-
-- **PG 연동은 Mock**: `PaymentGateway`/`MockPaymentGateway`로 흐름만 연결(항상 승인). 실제 연동 시 구현만 교체하면 된다. 환불 보상(`refund`)은 구조상 호출되나 Mock은 no-op.
-- **Redis 내구성/HA**: 재고가 Redis source-of-truth이므로 운영 시 AOF(`appendfsync everysec`) + Sentinel/Cluster, 유실 시 DB `total_stock` 기준 재시드 권장. (현재 Redis 장애는 fail-closed 503으로 거절 — DECISIONS §11)
-- **결제 복원력**: 외부결제 일시 장애 자동 재시도(`RetryableGatewayExecutor`)는 구현됨. 지속 장애 대비 **서킷 브레이커**와 엣지 **레이트 리미팅**은 전략으로만 명시(미구현). DECISIONS §10·§11.
-- **상품 조회 캐싱**: 예약 시 상품 정보를 DB에서 직접 읽는다(선점 성공자에 한해 ~10건이라 부하는 작음). 필요 시 캐싱 여지.

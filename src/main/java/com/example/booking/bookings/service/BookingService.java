@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -40,6 +41,7 @@ import org.springframework.stereotype.Service;
  * <p>선점을 가장 앞에 두어, 품절로 떨어질 대다수 요청이 DB/결제를 건드리지 않고 Redis 엣지에서
  * 빠져나가게 한다(고가용성의 핵심: fast-reject).
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BookingService {
@@ -102,9 +104,19 @@ public class BookingService {
     private void compensate(List<PaymentResult> charged, Long productId, Long userId,
                             String idempotencyKey) {
         for (PaymentResult result : charged) {
-            strategyResolver.get(result.type()).cancel(result);
+            try {
+                strategyResolver.get(result.type()).cancel(result);
+            } catch (RuntimeException refundError) {
+                log.error("환불 실패 — 수동 재대조 필요: type={}, pgTxId={}, userId={}, idemKey={}",
+                        result.type(), result.pgTransactionId(), userId, idempotencyKey, refundError);
+            }
         }
-        reservationService.release(productId, userId, idempotencyKey);
+        try {
+            reservationService.release(productId, userId, idempotencyKey);
+        } catch (RuntimeException releaseError) {
+            log.error("재고 선점 복구 실패 — 재고 누수 가능: productId={}, userId={}, idemKey={}",
+                    productId, userId, idempotencyKey, releaseError);
+        }
     }
 
     private BusinessException translate(RuntimeException e) {

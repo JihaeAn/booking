@@ -32,7 +32,8 @@ public abstract class AbstractExternalPaymentStrategy implements PaymentStrategy
     @Override
     public void cancel(PaymentResult result) {
         if (result.pgTransactionId() != null) {
-            paymentGateway.refund(result.pgTransactionId());
+            // 환불도 승인과 같은 재시도 정책으로 감싼다
+            retryExecutor.execute(() -> paymentGateway.refund(result.pgTransactionId()));
         }
     }
 }

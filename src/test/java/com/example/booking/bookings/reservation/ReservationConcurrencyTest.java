@@ -129,6 +129,61 @@ class ReservationConcurrencyTest {
     }
 
     @Test
+    @DisplayName("재고 10개에 서로 다른 유저 1000명이 동시 요청하면 정확히 10건만 성공한다")
+    void thousandUsersExactlyStockCountSucceeds() throws InterruptedException {
+        int stock = 10;
+        int threads = 1000;
+        seedStock(stock);
+
+        AtomicInteger success = new AtomicInteger();
+        AtomicInteger soldOut = new AtomicInteger();
+        ConcurrentHashMap<ReservationResult, AtomicInteger> tally = new ConcurrentHashMap<>();
+
+        // 풀 크기 >= 스레드 수여야 모든 작업이 동시에 출발선(start)에 모인다.
+        // (풀이 더 작으면 ready 래치에서 데드락)
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+
+        for (int i = 0; i < threads; i++) {
+            long userId = i + 1;
+            pool.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    ReservationResult result = reservationService.reserve(
+                            PRODUCT_ID, userId, "idem-" + userId);
+                    tally.computeIfAbsent(result, k -> new AtomicInteger()).incrementAndGet();
+                    if (result.isSuccess()) {
+                        success.incrementAndGet();
+                    } else if (result == ReservationResult.SOLD_OUT) {
+                        soldOut.incrementAndGet();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+
+        ready.await();
+        start.countDown();   // 일제히 출발
+        done.await();
+        pool.shutdownNow();
+
+        // 정확히 재고 수만큼 성공, 나머지는 품절 (초과 판매 없음)
+        assertThat(success.get()).isEqualTo(stock);
+        assertThat(soldOut.get()).isEqualTo(threads - stock);
+
+        // 잔여 재고는 0
+        String remaining = (String) redissonClient
+                .getBucket(RedisKeys.stock(PRODUCT_ID), StringCodec.INSTANCE).get();
+        assertThat(Integer.parseInt(remaining)).isZero();
+    }
+
+    @Test
     @DisplayName("같은 유저가 동시에 여러 번 요청해도 1건만 성공한다 (1인 1예약)")
     void oneBookingPerUser() throws InterruptedException {
         seedStock(100);

@@ -24,6 +24,14 @@ public class RetryableGatewayExecutor {
         this.backoffMillis = backoffMillis;
     }
 
+    /** 반환값이 없는 외부 호출(환불 등)을 같은 재시도 정책으로 감싼다. */
+    public void execute(Runnable gatewayCall) {
+        execute(() -> {
+            gatewayCall.run();
+            return null;
+        });
+    }
+
     public GatewayResult execute(Supplier<GatewayResult> gatewayCall) {
         int attempt = 0;
         while (true) {
