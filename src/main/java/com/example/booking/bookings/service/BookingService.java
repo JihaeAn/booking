@@ -57,13 +57,16 @@ public class BookingService {
         Long productId = request.productId();
         Long userId = request.userId();
 
-        // 1. 재고 선점 — fast-reject 지점
+        // 1. 요청 형태 검증 (상품 불필요) — 선점 '전'에 걸러, 형태 불량 요청이 재고 슬롯을 점유 못 하게
+        validator.validateStructure(request.payments());
+
+        // 2. 재고 선점 — 빠른 거절 지점
         ReservationResult reservation;
         try {
             reservation = reservationService.reserve(productId, userId, idempotencyKey);
         } catch (RedisException e) {
             // Redis 장애 → fail-closed: 초과판매보다 미달이 낫다는 도메인 원칙에 따라 즉시 거절한다.
-            // (정합성 최우선. 스파이크는 1~5분이라 잠깐 막아도 허용 가능 — DECISIONS 장애 대응)
+            // (정합성 최우선. 스파이크는 1~5분이라 잠깐 막아도 허용 가능)
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, e);
         }
         if (!reservation.isSuccess()) {
@@ -73,11 +76,11 @@ public class BookingService {
         // 선점 성공 이후로는 어떤 실패든 보상(환불 + 재고 복구)이 필요하다.
         List<PaymentResult> charged = new ArrayList<>();
         try {
-            // 2. 상품 로드 + 복합결제 검증
+            // 3. 상품 로드 + 금액 검증
             Product product = productReader.getOpenProduct(productId);
-            validator.validate(request.payments(), product.getPrice());
+            validator.validateAmount(request.payments(), product.getPrice());
 
-            // 3. 외부 결제 승인 (트랜잭션 밖, 보상 대상)
+            // 4. 외부 결제 승인 (트랜잭션 밖, 보상 대상)
             for (PaymentLine line : request.payments()) {
                 PaymentStrategy strategy = strategyResolver.get(line.type());
                 if (strategy.external()) {
@@ -87,7 +90,7 @@ public class BookingService {
             Map<PaymentType, PaymentResult> externalResults = charged.stream()
                     .collect(Collectors.toMap(PaymentResult::type, Function.identity()));
 
-            // 4. 단일 트랜잭션 확정
+            // 5. 단일 트랜잭션 확정
             Booking booking = bookingCommandService.confirm(
                     idempotencyKey, userId, productId, product.getPrice(),
                     request.payments(), externalResults);
